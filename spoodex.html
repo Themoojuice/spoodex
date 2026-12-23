@@ -944,6 +944,7 @@ details > summary.scsec { cursor:pointer; }
 .dykbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 8px; }
 .dykbar .chip { font-size:13px; padding:3px 10px; }
 .spot.skel { min-height:190px; }
+.profdyk { margin-top:16px; } .profdyk .spots { margin-bottom:0; }
 /* v2.18 Bounty board: a card is the record's link plus a pass button; area, order and list chips */
 .card.bounty .blink { display:block; color:inherit; text-decoration:none; }
 .bpass { position:absolute; top:6px; right:6px; z-index:3; width:28px; height:28px; padding:0; border-radius:99px; display:grid; place-items:center; font-size:13px; line-height:1;
@@ -2287,8 +2288,11 @@ function viewProfile() {
     ${M.homeCell ? '<button data-tab="map">📡 See what lives near your home base</button>' : ''}
     ${M.pets.length ? `<button data-tab="pets">🏺 Your captive spoods and where to find wild ones</button>` : ''}
     ${isGuest() ? '<button data-act="switch">I have an iNaturalist account</button>' : ''}</div></div>` : '';
+  // v2.21 (owner, 2026-12-23): Did you know? on Profile until the Lineage tree opens (15 genera), so newcomers and guests see it
+  const treeTab = TABS.find(t => t.k === 'tree');
+  const dyk = !S.linkView && treeTab && !tabOn(treeTab) ? `<div class="profdyk">${dykHtml('profile')}</div>` : '';
   const news = newsHtml(), tips = tipsOnce(true);
-  return `${hero}${isGuest() ? joinHtml() : ''}${whatsNewHtml()}${spoods}${exOwnerHtml()}${finds}${hitHtml()}${featHtml()}${n || isGuest() ? '' : starter}${news ? `<div style="margin-top:16px">${news}</div>` : ''}
+  return `${hero}${isGuest() ? joinHtml() : ''}${whatsNewHtml()}${spoods}${exOwnerHtml()}${finds}${dyk}${hitHtml()}${featHtml()}${n || isGuest() ? '' : starter}${news ? `<div style="margin-top:16px">${news}</div>` : ''}
   ${tips ? `<div style="margin-top:16px">${tips}</div>` : ''}
   ${trophyHtml()}${merchHtml()}`;
 }
@@ -3328,7 +3332,9 @@ function factsFor(id, name, never) {
 function spotlights() {
   const M = S.M, sc = scopeGenera(), w = new Map((wantedList() || []).map(x => [x.id, x]));
   const items = sc.inScope.filter(id => !M.G.has(id)).map(id => ({ id, n:S.nodes[id]?.n || '' }));
-  if (auHome()) auNever().forEach(t => items.push({ id:null, n:t.n, never:true }));
+  // the checklist (TAXA_AU, 2026-10-08) can lag iNat: Harmochirus had its first Australian iNat record after it, so it showed twice, once as "zero records"
+  const onInat = new Set(Object.keys(S.ref['p' + AU]?.g || {}).map(id => S.nodes[id]?.n));
+  if (auHome()) auNever().filter(t => !onInat.has(t.n)).forEach(t => items.push({ id:null, n:t.n, never:true }));
   const near = x => w.get(x.id)?.recent ? 2 : w.get(x.id)?.near ? 1 : 0, cnt = x => x.id ? refCount(x.id) ?? Infinity : Infinity;
   const pool = items.filter(x => x.n), mine = pool.filter(x => ownFact(x.n)), rest = pool.filter(x => !ownFact(x.n));
   const buckets = [rest.filter(x => near(x)).sort((a, b) => near(b) - near(a) || cnt(a) - cnt(b)), rest.filter(x => x.never),
@@ -3394,7 +3400,7 @@ async function loadDykWorld() {
   dykBusy = true; dykErr = null;
   try { await ensureRefPlace(null); } catch (e) { dykErr = e.message; }
   dykBusy = false;
-  if (S.tab === 'tree') softRender();
+  if (S.tab === 'tree' || S.tab === 'profile') softRender();
 }
 const dykWeekStale = () => !S.dyk.week || Date.now() - S.dyk.week.ts > DYK_WEEK_TTL;
 async function loadDykWeek() {
@@ -3415,7 +3421,7 @@ async function loadDykWeek() {
     S.dyk.week = { ts:Date.now(), d1, n:d.total_results, list }; store.set('dyk', S.dyk);
   } catch (e) { dykErr = e.message; }
   dykBusy = false;
-  if (S.tab === 'tree') softRender();
+  if (S.tab === 'tree' || S.tab === 'profile') softRender();
 }
 function weekSpots() {
   const W = S.dyk.week; if (!W) return null;
@@ -3451,34 +3457,44 @@ function drawerHtml(d, wl) {
     <div class="dtiles">${d.ids.map(treeTile).join('')}</div>
     ${nxt ? `<p class="dnext">🧭 Next to light: <a href="#" data-act="wanted" data-v="${nxt.id}"><i>${esc(S.nodes[nxt.id]?.n || '')}</i></a> · ${why}</p>` : ''}</details>`;
 }
-function viewTree() {
-  const M = S.M, view = S.prefs.treeView || 'drawers';
-  const sw = `<span class="row" style="gap:6px">${[['drawers', '🗄 Drawers'], ['outline', '🌿 Outline']].map(([k, l]) => `<span class="chip ${view === k ? 'on' : ''}" data-act="treeView" data-v="${k}" style="cursor:pointer">${l}</span>`).join('')}</span>`;
-  if (view === 'outline') return `<div class="panel row" style="margin-bottom:12px">${sw}</div>${viewTreeOutline()}`;
-  const groups = treeGroups(), wl = wantedList() || [], near = spotlights();
-  // which Did you know? strip (v2.18): the player's choice, else near you while that has at least 6 cards, else around the world
-  const mode = ['near', 'world', 'week'].includes(S.prefs.dyk) ? S.prefs.dyk : near.length >= 6 ? 'near' : 'world';
+// The Did you know? strip: its chips, its cards and the calls behind them, shared by the Lineage tree and (v2.21, owner 2026-12-23)
+// Profile, where it shows until the Lineage tree opens so newcomers see it. opts.ids: more genus ids to picture in the same /taxa call
+// (the tree's drawer heroes); opts.lore: more names for museum facts (the tree's never-on-iNat plates), still at most 8 a render.
+const loreNeed = n => !S.lore[n] || (taxaAu(n)?.inat == null && taxaAu(n) && !('syn' in S.lore[n]));
+let dykSeenProfile = false;
+function dykHtml(tab, { ids = [], lore = [] } = {}) {
+  const near = spotlights(), local = !!S.M.home.country;   // with no home yet there is no "near you", only the world and this week
+  const pick = ['near', 'world', 'week'].includes(S.prefs.dyk) && (S.prefs.dyk !== 'near' || local) ? S.prefs.dyk : null;
+  // the player's choice, else near you while that has at least 6 cards, else around the world (v2.18)
+  const mode = pick || (local && near.length >= 6 ? 'near' : 'world');
   if (mode === 'world' && !S.ref.world && !dykBusy && !dykErr) loadDykWorld();
   if (mode === 'week' && dykWeekStale() && !dykBusy && !dykErr) loadDykWeek();
   const spots = mode === 'world' ? worldSpots() : mode === 'week' ? weekSpots() : near;   // null while a list loads
   // pictures and museum facts for what's on screen (each call is cached; lore only with museum records switched on)
-  const gIds = mode === 'week' ? [] : (spots || []).map(x => x.id), redraw = () => { if (S.tab === 'tree') softRender(); };
-  const need = [...new Set([...gIds, ...groups.flatMap(g => [...g.drawers.values()].map(d => d.ids[0]))].filter(id => id && !S.info[id]))];
+  const gIds = mode === 'week' ? [] : (spots || []).map(x => x.id), redraw = () => { if (S.tab === tab) softRender(); };
+  const need = [...new Set([...gIds, ...ids].filter(id => id && !S.info[id]))];
   if (need.length) ensureInfo(need);
   else ensureCcPhotos(gIds, redraw);
   if (mode === 'week' && spots) ccFetch(spots.filter(x => !x.ph).map(x => x.id), redraw);
-  const loreNeed = n => !S.lore[n] || (taxaAu(n)?.inat == null && taxaAu(n) && !('syn' in S.lore[n]));
-  [...new Set([...(mode === 'near' ? near.map(x => x.n) : []), ...(auHome() ? auNever().map(t => t.n) : [])])].filter(loreNeed).slice(0, 8)
-    .forEach(n => ensureLore(n, 'genus').then(r => { if (r && S.tab === 'tree') softRender(); }).catch(() => {}));
+  [...new Set([...(mode === 'near' ? near.map(x => x.n) : []), ...lore])].filter(loreNeed).slice(0, 8)
+    .forEach(n => ensureLore(n, 'genus').then(r => { if (r && S.tab === tab) softRender(); }).catch(() => {}));
+  if (tab === 'profile' && spots?.length && !dykSeenProfile) { dykSeenProfile = true; track('dyk-on-profile'); }   // once per page load
   const empty = { near:scopeGenera().inScope.length ? `Every genus on iNat in ${esc(scopeLabel(S.prefs.scope))} is in your SPOODEX.` : '',
     world:'Every genus on iNat with a few records is in your SPOODEX.', week:'Every species uploaded at research grade this week is in your SPOODEX.' }[mode];
-  const dyk = `<div class="dykbar">${[['near', `🧭 ${esc(scopeLabel(S.prefs.scope))}`], ['world', '🌏 Around the world'], ['week', '🆕 New on iNat this week']]
-      .map(([k, l]) => `<span class="chip${mode === k ? ' on' : ''}" data-act="dyk" data-v="${k}" data-track="dyk-${k}" style="cursor:pointer">${l}</span>`).join('')}
+  const chips = [local && ['near', `🧭 ${esc(scopeLabel(S.prefs.scope))}`], ['world', '🌏 Around the world'], ['week', '🆕 New on iNat this week']].filter(Boolean);
+  return `<div class="dykbar">${chips.map(([k, l]) => `<span class="chip${mode === k ? ' on' : ''}" data-act="dyk" data-v="${k}" data-track="dyk-${k}" style="cursor:pointer">${l}</span>`).join('')}
       ${mode === 'world' && spots?.length ? `<button class="small" data-act="dykMore" data-track="dyk-more">↻ Another ${SPOT_N}</button>` : ''}</div>
     ${spots?.length ? `<div class="spots">${spots.map(spotCard).join('')}</div>`
       : mode !== 'near' && dykErr ? `<p class="small" style="margin:0 0 16px">${esc(dykErr)} <button class="small" data-act="dykRetry">Try again</button></p>`
       : !spots ? `<div class="spots">${'<div class="spot skel"></div>'.repeat(3)}</div>`
       : empty ? `<p class="small muted" style="margin:0 0 16px">${empty}</p>` : ''}`;
+}
+function viewTree() {
+  const M = S.M, view = S.prefs.treeView || 'drawers';
+  const sw = `<span class="row" style="gap:6px">${[['drawers', '🗄 Drawers'], ['outline', '🌿 Outline']].map(([k, l]) => `<span class="chip ${view === k ? 'on' : ''}" data-act="treeView" data-v="${k}" style="cursor:pointer">${l}</span>`).join('')}</span>`;
+  if (view === 'outline') return `<div class="panel row" style="margin-bottom:12px">${sw}</div>${viewTreeOutline()}`;
+  const groups = treeGroups(), wl = wantedList() || [];
+  const dyk = dykHtml('tree', { ids:groups.flatMap(g => [...g.drawers.values()].map(d => d.ids[0])), lore:auHome() ? auNever().map(t => t.n) : [] });
   const all = groups.flatMap(g => [...g.drawers.values()]), hl = headline();
   const unexp = all.filter(d => !d.ids.some(id => M.G.has(id))).length;
   return `<div class="panel" style="margin-bottom:14px"><div class="row" style="justify-content:space-between;gap:8px"><h2 style="margin:0">Lineages</h2>${sw}</div>
@@ -8413,7 +8429,10 @@ async function dareBanner(ev) {
 }
 function startGuest() {
   track('guest-mode');
+  // a first visit in this browser: What changed is for returning players (v2.21; before, every new guest saw it)
+  const first = store.get(ukey(GUEST)) == null && S.prefs.seenVer == null;
   loadUser(GUEST);
+  if (first) { S.prefs.seenVer = CHANGES[0].v; savePrefs(); }
   S.M = buildModel();
   enterApp();
   if (S.u.base) loadRefs().then(() => { S.M = buildModel(); loadNews(); }).catch(() => {});
@@ -8718,6 +8737,9 @@ $('#loginInput').addEventListener('input', () => track('username-typed'), { once
 // What changed, newest first: shown once on Profile to returning players, and in full from Settings. The owner's rule (2026-10-13):
 // sections and views stay where they are; when something has to move, it gets a line here.
 const CHANGES = [
+  { v:'2.21', d:'2026-12-23', items:[
+    { h:'Profile: the Did you know? strip now shows here too, until your Lineage tree opens at 15 genera.' },
+  ] },
   { v:'2.20', d:'2026-11-17', items:[
     { h:'Did you know?: 253 more facts from the literature, so 149 genera now have one (was 91). A source with no copy online shows its citation without a link.' },
   ] },
